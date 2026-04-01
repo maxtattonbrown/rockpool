@@ -1,0 +1,24 @@
+{
+  "name": "rockpool",
+  "version": "1.0.0",
+  "description": "Unconference topic board — suggest, pinch, discuss",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 execute rockpool-db --local --file=schema.sql",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@cloudflare/workers-types": "^4.20260305.0",
+    "hono": "^4.12.3"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.12.18",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.68.1"
+  }
+}
