@@ -177,6 +177,162 @@
     }
   }
 
+  // --- Crab mascots ---
+  // Physics ported from the screensaver squid: horizontal drift, periodic upward zip, gentle sink.
+
+  var crabsLayer = document.getElementById('crabs-layer');
+  var particlesLayer = document.getElementById('particles-layer');
+  var crabs = [];
+  var CRAB_COUNT = 4;
+  var CRAB_SIZE = 48;
+  var CRAB_EMOJIS = ['🦀', '🦞', '🦐', '🦑'];
+
+  function spawnCrab() {
+    var el = document.createElement('div');
+    el.className = 'dp-crab';
+    el.textContent = CRAB_EMOJIS[crabs.length % CRAB_EMOJIS.length];
+    crabsLayer.appendChild(el);
+
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var goingRight = Math.random() > 0.5;
+
+    var crab = {
+      el: el,
+      x: CARD_MARGIN + Math.random() * (vw - CRAB_SIZE - CARD_MARGIN * 2),
+      y: vh * 0.4 + Math.random() * (vh * 0.4),
+      dx: (goingRight ? 1 : -1) * (0.3 + Math.random() * 0.3),
+      vy: 0,
+      goingRight: goingRight,
+      zipTimer: 20 + Math.floor(Math.random() * 30),
+      zipping: false,
+      zipFramesLeft: 0,
+      sittingOn: null,    // card id if sitting on a card
+      sitTimer: 0,
+    };
+    crabs.push(crab);
+    return crab;
+  }
+
+  function updateCrabs() {
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var hudHeight = 100;
+
+    for (var i = 0; i < crabs.length; i++) {
+      var c = crabs[i];
+
+      // Sitting on a card — stay still briefly
+      if (c.sittingOn) {
+        c.sitTimer--;
+        if (c.sitTimer <= 0) {
+          c.sittingOn = null;
+          c.vy = -0.5; // Jump off
+        }
+        c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px)' + (c.goingRight ? '' : ' scaleX(-1)');
+        continue;
+      }
+
+      // Propulsion: sink slowly, then zip upward periodically
+      if (!c.zipping) {
+        c.zipTimer--;
+        c.vy = Math.min(c.vy + 0.015, 0.2); // Gentle sink
+        if (c.zipTimer <= 0) {
+          c.zipping = true;
+          c.zipFramesLeft = 10 + Math.floor(Math.random() * 10);
+        }
+      } else {
+        c.vy = -0.6; // Zip upward
+        c.zipFramesLeft--;
+        if (c.zipFramesLeft <= 0) {
+          c.zipping = false;
+          c.vy = -0.1;
+          c.zipTimer = 20 + Math.floor(Math.random() * 30);
+        }
+      }
+
+      c.x += c.dx;
+      c.y += c.vy;
+
+      // Bounce off edges
+      if (c.x < CARD_MARGIN) { c.x = CARD_MARGIN; c.dx = Math.abs(c.dx); c.goingRight = true; }
+      if (c.x > vw - CRAB_SIZE - CARD_MARGIN) { c.x = vw - CRAB_SIZE - CARD_MARGIN; c.dx = -Math.abs(c.dx); c.goingRight = false; }
+      if (c.y < CARD_MARGIN) { c.y = CARD_MARGIN; c.vy = Math.abs(c.vy); }
+      if (c.y > vh - CRAB_SIZE - hudHeight) { c.y = vh - CRAB_SIZE - hudHeight; c.vy = -Math.abs(c.vy); }
+
+      // Check card collisions — nudge cards, sometimes sit on them
+      activeCards.forEach(function (card) {
+        var cx = c.x + CRAB_SIZE / 2;
+        var cy = c.y + CRAB_SIZE / 2;
+        if (cx > card.x && cx < card.x + card.w && cy > card.y && cy < card.y + card.h) {
+          // Nudge the card slightly in crab's direction
+          card.vx += c.dx * 0.1;
+          card.vy += c.vy * 0.05;
+
+          // Occasionally sit on top of the card
+          if (!c.sittingOn && Math.random() < 0.01) {
+            c.sittingOn = true;
+            c.sitTimer = 60 + Math.floor(Math.random() * 120); // Sit for 1-3 seconds
+            c.y = card.y - CRAB_SIZE + 5; // Perch on top edge
+          }
+        }
+      });
+
+      c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px)' + (c.goingRight ? '' : ' scaleX(-1)');
+    }
+
+    // Check crab-crab collisions — spawn hearts
+    for (var a = 0; a < crabs.length; a++) {
+      for (var b = a + 1; b < crabs.length; b++) {
+        var ca = crabs[a];
+        var cb = crabs[b];
+        var dist = Math.sqrt(Math.pow(ca.x - cb.x, 2) + Math.pow(ca.y - cb.y, 2));
+        if (dist < CRAB_SIZE * 1.5) {
+          // Spawn heart between them (with cooldown via random chance)
+          if (Math.random() < 0.02) {
+            spawnHeart((ca.x + cb.x) / 2 + CRAB_SIZE / 2, Math.min(ca.y, cb.y) - 10);
+          }
+          // Push them apart gently
+          var push = 0.3;
+          if (ca.x < cb.x) { ca.dx -= push; cb.dx += push; }
+          else { ca.dx += push; cb.dx -= push; }
+        }
+      }
+    }
+  }
+
+  function spawnHeart(x, y) {
+    var el = document.createElement('div');
+    el.className = 'dp-heart';
+    el.textContent = '❤️';
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    particlesLayer.appendChild(el);
+
+    // Also spawn a few sparks
+    for (var i = 0; i < 5; i++) {
+      spawnSpark(x + (Math.random() - 0.5) * 30, y + (Math.random() - 0.5) * 20);
+    }
+
+    el.addEventListener('animationend', function () { el.remove(); });
+  }
+
+  function spawnSpark(x, y) {
+    var el = document.createElement('div');
+    el.className = 'dp-spark';
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+
+    // Random direction
+    var angle = Math.random() * Math.PI * 2;
+    var dist = 20 + Math.random() * 40;
+    el.style.setProperty('--dx', Math.cos(angle) * dist + 'px');
+    el.style.setProperty('--dy', Math.sin(angle) * dist + 'px');
+
+    particlesLayer.appendChild(el);
+    el.addEventListener('animationend', function () { el.remove(); });
+  }
+
   // --- QR Code ---
 
   function generateQR() {
@@ -197,6 +353,7 @@
 
   function animate() {
     updateCardPositions();
+    updateCrabs();
     requestAnimationFrame(animate);
   }
 
@@ -206,6 +363,12 @@
     generateQR();
     pollCards();
     setInterval(pollCards, config.pollInterval);
+
+    // Spawn crabs
+    for (var i = 0; i < CRAB_COUNT; i++) {
+      spawnCrab();
+    }
+
     requestAnimationFrame(animate);
   }
 

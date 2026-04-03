@@ -244,8 +244,8 @@ html, body {
 }
 
 @keyframes spark-fade {
-  0% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0); }
+  0% { opacity: 1; transform: translate(0, 0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--dx, 20px), var(--dy, -20px)) scale(0); }
 }
 
 /* Reduced motion */
