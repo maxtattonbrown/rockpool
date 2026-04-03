@@ -501,6 +501,66 @@ describe("admin post moderation", () => {
   });
 });
 
+// --- Display mode ---
+
+describe("GET /rockpool/:slug/display", () => {
+  it("serves display page for any event", async () => {
+    const event = await createRpEvent({ status: "live" });
+    const headers = new Headers();
+    headers.set("Origin", "https://rockpool.test");
+    const res = await SELF.fetch(`https://rockpool.test/rockpool/${event.slug}/display`, { headers });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("display-container");
+    expect(html).toContain("display.js");
+    expect(html).toContain("display.css");
+  });
+
+  it("returns 404 for unknown event", async () => {
+    const headers = new Headers();
+    headers.set("Origin", "https://rockpool.test");
+    const res = await SELF.fetch("https://rockpool.test/rockpool/nonexistent/display", { headers });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("GET /rockpool/:slug/display/cards", () => {
+  it("returns JSON with posts and topics", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 1)"
+    ).bind("dp-1", event.id, "Alice", "anon-alice", "Display post").run();
+    await env.DB.prepare(
+      "INSERT INTO rp_topics (id, event_id, title, author_name, author_id) VALUES (?, ?, ?, ?, ?)"
+    ).bind("dt-1", event.id, "Display topic", "Bob", "anon-bob").run();
+
+    const headers = new Headers();
+    headers.set("Origin", "https://rockpool.test");
+    const res = await SELF.fetch(`https://rockpool.test/rockpool/${event.slug}/display/cards`, { headers });
+    expect(res.status).toBe(200);
+
+    const data = await res.json() as any;
+    expect(data.posts).toHaveLength(1);
+    expect(data.posts[0].caption).toBe("Display post");
+    expect(data.topics).toHaveLength(1);
+    expect(data.topics[0].title).toBe("Display topic");
+    expect(data.status).toBe("live");
+  });
+
+  it("excludes unapproved posts from cards JSON", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("dp-2", event.id, "Eve", "anon-eve", "Hidden post").run();
+
+    const headers = new Headers();
+    headers.set("Origin", "https://rockpool.test");
+    const res = await SELF.fetch(`https://rockpool.test/rockpool/${event.slug}/display/cards`, { headers });
+    const data = await res.json() as any;
+    expect(data.posts).toHaveLength(0);
+  });
+});
+
 // --- Event status lifecycle ---
 
 describe("event status lifecycle", () => {

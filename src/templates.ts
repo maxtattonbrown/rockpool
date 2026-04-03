@@ -437,6 +437,59 @@ export function nameModal(opts: {
   });
 }
 
+// --- Display mode (projector view) ---
+
+export function displayPage(opts: {
+  event: RpEvent;
+  basePath: string;
+  assetVersion: string;
+}): string {
+  const { event, basePath, assetVersion: v } = opts;
+  const pollUrl = `${basePath}/${escapeHtml(event.slug)}/display/cards`;
+  const boardUrl = `${basePath}/${escapeHtml(event.slug)}`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rockpool — ${escapeHtml(event.name)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;700&family=DM+Sans:wght@400;500;600&family=Pixelify+Sans:wght@400;600;700&display=swap">
+  <link rel="stylesheet" href="/display.css?v=${v}">
+</head>
+<body>
+  <div id="display-container">
+    <div id="cards-layer"></div>
+    <div id="crabs-layer"></div>
+    <div id="particles-layer"></div>
+  </div>
+
+  <div id="display-hud">
+    <div class="hud-brand">
+      <span class="hud-icon">🦀</span>
+      <span class="hud-title">rockpool</span>
+    </div>
+    <div class="hud-event">${escapeHtml(event.name)}</div>
+    <div class="hud-qr">
+      <div id="qr-code"></div>
+      <span class="hud-qr-label">Scan to join</span>
+    </div>
+  </div>
+
+  <script>
+    window.ROCKPOOL_CONFIG = {
+      pollUrl: '${pollUrl}',
+      boardUrl: '${boardUrl}',
+      pollInterval: 5000,
+    };
+  </script>
+  <script src="/display.js?v=${v}"></script>
+</body>
+</html>`;
+}
+
 // --- Admin bar ---
 
 const STATUS_LABELS: Record<string, { label: string; cssClass: string; nextAction: string }> = {

@@ -414,6 +414,59 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
     return c.html(postsList({ posts, slug, participantId: identity?.id || '', isLive: event.status === 'live', isAdmin: true, basePath }));
   });
 
+  // --- Display mode (projector view) ---
+
+  app.get(`${basePath}/:slug/display`, async (c) => {
+    const slug = c.req.param('slug');
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.text('Event not found', 404);
+
+    // Import display template
+    const { displayPage } = await import('./templates');
+    return c.html(displayPage({
+      event,
+      basePath,
+      assetVersion: 'dev',
+    }));
+  });
+
+  // JSON endpoint for display to poll for cards
+  app.get(`${basePath}/:slug/display/cards`, async (c) => {
+    const slug = c.req.param('slug');
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.json({ error: 'Event not found' }, 404);
+
+    // Get approved posts
+    const posts = await getPostsWithReactions(c.env.DB, event.id, '', true);
+
+    // Get topics with pinch counts
+    const topics = await getTopicsWithPinches(c.env.DB, event.id, '');
+
+    return c.json({
+      posts: posts.map(p => ({
+        id: p.id,
+        type: 'post',
+        author: p.author_name,
+        caption: p.caption,
+        imageUrl: p.image_url,
+        prompt: p.prompt,
+        reactions: p.reaction_count,
+        createdAt: p.created_at,
+      })),
+      topics: topics.map(t => ({
+        id: t.id,
+        type: 'topic',
+        author: t.author_name,
+        title: t.title,
+        description: t.description,
+        pinches: t.pinch_count,
+        called: !!t.called,
+        createdAt: t.created_at,
+      })),
+      status: event.status,
+    });
+  });
+
   // --- R2 image serving ---
 
   app.get('/rockpool-images/:key{.+}', async (c) => {
