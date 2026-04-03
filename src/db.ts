@@ -1,7 +1,7 @@
 // ABOUTME: D1 query helpers for Rockpool unconference board.
 // ABOUTME: Covers event CRUD, topic CRUD, pinch toggling, and participant counting.
 
-import type { RpEvent, RpTopic, RpTopicWithPinches, RpPincher, RpPinch } from './types';
+import type { RpEvent, RpEventStatus, RpTopic, RpTopicWithPinches, RpPincher, RpPinch, RpPost, RpPostWithReactions } from './types';
 import { generateId } from './auth';
 
 // --- Events ---
@@ -33,7 +33,7 @@ export async function createRpEvent(db: D1Database, event: {
   return (await getRpEventById(db, id))!;
 }
 
-export async function updateRpEventStatus(db: D1Database, id: string, status: 'open' | 'closed'): Promise<void> {
+export async function updateRpEventStatus(db: D1Database, id: string, status: RpEventStatus): Promise<void> {
   await db.prepare('UPDATE rp_events SET status = ? WHERE id = ?').bind(status, id).run();
 }
 
@@ -148,6 +148,97 @@ export async function toggleRpPinch(db: D1Database, opts: {
   };
 }
 
+// --- Posts ---
+
+export async function getPostsWithReactions(
+  db: D1Database,
+  eventId: string,
+  participantId: string,
+  approvedOnly: boolean = true
+): Promise<RpPostWithReactions[]> {
+  const approvedClause = approvedOnly ? 'AND p.approved = 1' : '';
+  const posts = await db.prepare(`
+    SELECT p.*, COUNT(r.participant_id) as reaction_count
+    FROM rp_posts p
+    LEFT JOIN rp_reactions r ON p.id = r.post_id
+    WHERE p.event_id = ? ${approvedClause}
+    GROUP BY p.id
+    ORDER BY p.created_at DESC
+  `).bind(eventId).all();
+
+  const myReactions = participantId ? await db.prepare(`
+    SELECT r.post_id FROM rp_reactions r
+    JOIN rp_posts p ON r.post_id = p.id
+    WHERE p.event_id = ? AND r.participant_id = ?
+  `).bind(eventId, participantId).all() : { results: [] };
+
+  const myReactedPosts = new Set((myReactions.results as any[]).map(r => r.post_id));
+
+  return posts.results.map((p: any) => ({
+    ...p,
+    reaction_count: p.reaction_count,
+    reacted_by_me: myReactedPosts.has(p.id),
+  }));
+}
+
+export async function createRpPost(db: D1Database, post: {
+  eventId: string;
+  authorName: string;
+  authorId: string;
+  caption: string;
+  prompt?: string | null;
+  imageUrl?: string | null;
+  r2Key?: string | null;
+}): Promise<RpPost> {
+  const id = generateId();
+  const caption = post.caption.trim().slice(0, 280);
+
+  await db.prepare(
+    'INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, prompt, image_url, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, post.eventId, post.authorName, post.authorId, caption, post.prompt ?? null, post.imageUrl ?? null, post.r2Key ?? null).run();
+
+  return db.prepare('SELECT * FROM rp_posts WHERE id = ?').bind(id).first<RpPost>() as Promise<RpPost>;
+}
+
+export async function approveRpPost(db: D1Database, postId: string): Promise<void> {
+  await db.prepare('UPDATE rp_posts SET approved = 1 WHERE id = ?').bind(postId).run();
+}
+
+export async function rejectRpPost(db: D1Database, postId: string): Promise<void> {
+  await db.prepare('DELETE FROM rp_reactions WHERE post_id = ?').bind(postId).run();
+  await db.prepare('DELETE FROM rp_posts WHERE id = ?').bind(postId).run();
+}
+
+export async function toggleRpReaction(db: D1Database, opts: {
+  postId: string;
+  participantId: string;
+  emoji?: string;
+}): Promise<{ action: 'reacted' | 'unreacted'; reactionCount: number }> {
+  const emoji = opts.emoji ?? '🦞';
+  const existing = await db.prepare(
+    'SELECT 1 FROM rp_reactions WHERE post_id = ? AND participant_id = ? AND emoji = ?'
+  ).bind(opts.postId, opts.participantId, emoji).first();
+
+  if (existing) {
+    await db.prepare(
+      'DELETE FROM rp_reactions WHERE post_id = ? AND participant_id = ? AND emoji = ?'
+    ).bind(opts.postId, opts.participantId, emoji).run();
+  } else {
+    await db.prepare(
+      'INSERT INTO rp_reactions (post_id, participant_id, emoji) VALUES (?, ?, ?)'
+    ).bind(opts.postId, opts.participantId, emoji).run();
+  }
+
+  const count = await db.prepare(
+    'SELECT COUNT(*) as count FROM rp_reactions WHERE post_id = ?'
+  ).bind(opts.postId).first<{ count: number }>();
+
+  return {
+    action: existing ? 'unreacted' : 'reacted',
+    reactionCount: count?.count || 0,
+  };
+}
+
 // --- Stats ---
 
 export async function getRpParticipantCount(db: D1Database, eventId: string): Promise<number> {
@@ -158,7 +249,9 @@ export async function getRpParticipantCount(db: D1Database, eventId: string): Pr
       SELECT p.participant_id FROM rp_pinches p
       JOIN rp_topics t ON p.topic_id = t.id
       WHERE t.event_id = ?
+      UNION
+      SELECT author_id FROM rp_posts WHERE event_id = ?
     )
-  `).bind(eventId, eventId).first<{ count: number }>();
+  `).bind(eventId, eventId, eventId).first<{ count: number }>();
   return result?.count || 0;
 }

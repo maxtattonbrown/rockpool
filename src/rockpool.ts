@@ -5,7 +5,8 @@ import { Hono } from 'hono';
 import { csrf } from 'hono/csrf';
 import type { Env } from './types';
 import type { AuthProvider, RockpoolIdentity } from './auth';
-import { CookieAuthProvider, setIdentityCookies } from './auth';
+import { CookieAuthProvider, setIdentityCookies, generateId } from './auth';
+import type { RpEventStatus } from './types';
 import {
   getRpEventBySlug,
   getAllRpEvents,
@@ -18,15 +19,32 @@ import {
   deleteRpTopic,
   toggleRpPinch,
   getRpParticipantCount,
+  getPostsWithReactions,
+  createRpPost,
+  approveRpPost,
+  rejectRpPost,
+  toggleRpReaction,
 } from './db';
 import {
   rockpoolPage,
   topicsList,
   pinchButton,
+  postsList,
+  reactionButton,
   codeModal,
   nameModal,
   eventListPage,
 } from './templates';
+
+/** Cycle event status: pre-event → live → archived → pre-event */
+const STATUS_CYCLE: Record<string, RpEventStatus> = {
+  'pre-event': 'live',
+  'live': 'archived',
+  'archived': 'pre-event',
+  // Back-compat for old events
+  'open': 'live',
+  'closed': 'pre-event',
+};
 
 export interface RockpoolOptions {
   /** Auth provider for identity resolution. Defaults to CookieAuthProvider. */
@@ -103,12 +121,17 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
 
     const topics = await getTopicsWithPinches(c.env.DB, event.id, identity.id);
     const participantCount = await getRpParticipantCount(c.env.DB, event.id);
+    const admin = isAdmin(c);
+    const posts = event.status === 'live' || event.status === 'archived'
+      ? await getPostsWithReactions(c.env.DB, event.id, identity.id, !admin)
+      : [];
 
     return c.html(rockpoolPage({
       event,
       topics,
+      posts,
       identity,
-      isAdmin: isAdmin(c),
+      isAdmin: admin,
       participantCount,
       assetVersion: 'dev',
       basePath,
@@ -132,7 +155,7 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
       topics,
       slug: event.slug,
       participantId,
-      isOpen: event.status === 'open',
+      isOpen: event.status !== 'archived',
       isAdmin: isAdmin(c),
       basePath,
     }));
@@ -143,7 +166,7 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
   app.post(`${basePath}/:slug/topic`, async (c) => {
     const slug = c.req.param('slug');
     const event = await getRpEventBySlug(c.env.DB, slug);
-    if (!event || event.status !== 'open') return c.text('Event not found or closed', 404);
+    if (!event || event.status === 'archived') return c.text('Event not found or archived', 404);
 
     const identity = await resolveIdentity(c);
     if (!identity) return c.text('Identity required', 401);
@@ -188,7 +211,7 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
     const topicId = c.req.param('topicId');
     const event = await getRpEventBySlug(c.env.DB, slug);
     if (!event) return c.text('Event not found', 404);
-    if (event.status === 'closed') return c.text('Event is closed', 403);
+    if (event.status === 'archived') return c.text('Event is archived', 403);
 
     const identity = await resolveIdentity(c);
     if (!identity) return c.text('Identity required', 401);
@@ -259,10 +282,149 @@ export function createRockpool(opts: RockpoolOptions = {}): Hono<{ Bindings: Env
     const event = await getRpEventBySlug(c.env.DB, slug);
     if (!event) return c.text('Event not found', 404);
 
-    const newStatus = event.status === 'open' ? 'closed' : 'open';
+    const newStatus = STATUS_CYCLE[event.status] ?? 'pre-event';
     await updateRpEventStatus(c.env.DB, event.id, newStatus);
 
     return c.redirect(`${basePath}/${slug}${c.req.query('key') ? `?key=${c.req.query('key')}` : ''}`);
+  });
+
+  // --- Posts (live mode) ---
+
+  app.get(`${basePath}/:slug/posts`, async (c) => {
+    const slug = c.req.param('slug');
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.text('Event not found', 404);
+
+    const identity = await resolveIdentity(c);
+    const participantId = identity?.id || '';
+    const admin = isAdmin(c);
+    const posts = await getPostsWithReactions(c.env.DB, event.id, participantId, !admin);
+
+    return c.html(postsList({
+      posts,
+      slug: event.slug,
+      participantId,
+      isLive: event.status === 'live',
+      isAdmin: admin,
+      basePath,
+    }));
+  });
+
+  app.post(`${basePath}/:slug/post`, async (c) => {
+    const slug = c.req.param('slug');
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event || event.status !== 'live') return c.text('Event not live', 403);
+
+    const identity = await resolveIdentity(c);
+    if (!identity) return c.text('Identity required', 401);
+
+    const body = await c.req.parseBody();
+    const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+    if (!caption) return c.text('Caption required', 400);
+
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() || null : null;
+
+    // Handle image upload to R2
+    let imageUrl: string | null = null;
+    let r2Key: string | null = null;
+    const imageFile = body.image;
+    if (imageFile && imageFile instanceof File && imageFile.size > 0) {
+      if (imageFile.size > 5 * 1024 * 1024) return c.text('Image too large (max 5MB)', 400);
+      const ext = imageFile.name?.split('.').pop()?.toLowerCase() || 'jpg';
+      const allowedExts = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+      if (!allowedExts.includes(ext)) return c.text('Invalid image type', 400);
+
+      r2Key = `${event.slug}/${generateId()}.${ext}`;
+      const buffer = await imageFile.arrayBuffer();
+      await c.env.IMAGES.put(r2Key, buffer, {
+        httpMetadata: { contentType: imageFile.type },
+      });
+      imageUrl = `/rockpool-images/${r2Key}`;
+    }
+
+    await createRpPost(c.env.DB, {
+      eventId: event.id,
+      authorName: identity.name,
+      authorId: identity.id,
+      caption,
+      prompt,
+      imageUrl,
+      r2Key,
+    });
+
+    const posts = await getPostsWithReactions(c.env.DB, event.id, identity.id, !isAdmin(c));
+    return c.html(postsList({
+      posts,
+      slug: event.slug,
+      participantId: identity.id,
+      isLive: true,
+      isAdmin: isAdmin(c),
+      basePath,
+    }));
+  });
+
+  app.post(`${basePath}/:slug/react/:postId`, async (c) => {
+    const slug = c.req.param('slug');
+    const postId = c.req.param('postId');
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.text('Event not found', 404);
+    if (event.status === 'archived') return c.text('Event is archived', 403);
+
+    const identity = await resolveIdentity(c);
+    if (!identity) return c.text('Identity required', 401);
+
+    const result = await toggleRpReaction(c.env.DB, {
+      postId,
+      participantId: identity.id,
+    });
+
+    return c.html(reactionButton({
+      postId,
+      slug: event.slug,
+      reactionCount: result.reactionCount,
+      reacted: result.action === 'reacted',
+      isLive: event.status === 'live',
+      basePath,
+    }));
+  });
+
+  // --- Admin: post moderation ---
+
+  app.post(`${basePath}/:slug/admin/approve/:postId`, async (c) => {
+    if (!isAdmin(c)) return c.text('Forbidden', 403);
+    const slug = c.req.param('slug');
+    await approveRpPost(c.env.DB, c.req.param('postId'));
+
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.text('Event not found', 404);
+    const identity = await resolveIdentity(c);
+    const posts = await getPostsWithReactions(c.env.DB, event.id, identity?.id || '', false);
+    return c.html(postsList({ posts, slug, participantId: identity?.id || '', isLive: event.status === 'live', isAdmin: true, basePath }));
+  });
+
+  app.post(`${basePath}/:slug/admin/reject/:postId`, async (c) => {
+    if (!isAdmin(c)) return c.text('Forbidden', 403);
+    const slug = c.req.param('slug');
+    await rejectRpPost(c.env.DB, c.req.param('postId'));
+
+    const event = await getRpEventBySlug(c.env.DB, slug);
+    if (!event) return c.text('Event not found', 404);
+    const identity = await resolveIdentity(c);
+    const posts = await getPostsWithReactions(c.env.DB, event.id, identity?.id || '', false);
+    return c.html(postsList({ posts, slug, participantId: identity?.id || '', isLive: event.status === 'live', isAdmin: true, basePath }));
+  });
+
+  // --- R2 image serving ---
+
+  app.get('/rockpool-images/:key{.+}', async (c) => {
+    const key = c.req.param('key');
+    const object = await c.env.IMAGES.get(key);
+    if (!object) return c.text('Not found', 404);
+
+    const headers = new Headers();
+    headers.set('Content-Type', object.httpMetadata?.contentType || 'image/jpeg');
+    headers.set('Cache-Control', 'public, max-age=86400');
+    return new Response(object.body, { headers });
   });
 
   // --- Admin: event list + create ---

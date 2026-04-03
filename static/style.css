@@ -267,6 +267,78 @@
   padding-left: 2px;
 }
 
+/* Post cards — selfie + caption grid */
+
+.rp-posts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  padding: 0.5rem 0;
+}
+@media (max-width: 560px) {
+  .rp-posts-grid { grid-template-columns: 1fr; }
+}
+
+.rp-post {
+  background: var(--rp-surface);
+  border: var(--rp-border-w) solid var(--rp-border);
+  border-radius: var(--rp-radius);
+  box-shadow: var(--rp-shadow-sm);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.rp-post:nth-child(6n+1) { transform: rotate(-0.8deg); }
+.rp-post:nth-child(6n+2) { transform: rotate(1.2deg); margin-top: 0.3rem; }
+.rp-post:nth-child(6n+3) { transform: rotate(-1.5deg); }
+.rp-post:nth-child(6n+4) { transform: rotate(0.6deg); margin-top: -0.2rem; }
+.rp-post:nth-child(6n+5) { transform: rotate(-0.3deg); margin-top: 0.4rem; }
+.rp-post:nth-child(6n+6) { transform: rotate(1.0deg); }
+.rp-post:hover {
+  transform: rotate(0deg) translateY(-2px);
+  box-shadow: var(--rp-shadow);
+  z-index: 2;
+}
+.rp-post--pending {
+  border-color: #e0c97f;
+  background: #fffef5;
+}
+.rp-post__image {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-bottom: var(--rp-border-w) solid var(--rp-border);
+}
+.rp-post__body {
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1;
+}
+.rp-post__caption {
+  font-size: 0.9rem;
+  line-height: 1.4;
+  margin: 0;
+}
+.rp-post__prompt {
+  font-size: 0.7rem;
+  color: var(--rp-text-muted);
+  font-style: italic;
+}
+.rp-post__react {
+  padding: 0 0.75rem 0.75rem;
+}
+
+.rp-suggest--post {
+  background: #5B5FFF;
+  border-color: var(--rp-border);
+}
+.rp-suggest--post:hover {
+  background: #4347E0;
+}
+
 /* Sections */
 
 .rp-section { margin-bottom: 1.5rem; }
@@ -441,6 +513,7 @@
 .rp-admin__label { font-weight: 600; }
 .rp-admin__status { padding: 0.1rem 0.4rem; border-radius: 3px; font-weight: 600; font-size: 0.75rem; }
 .rp-admin__status--open { background: #d4edda; color: #155724; }
+.rp-admin__status--live { background: #5B5FFF; color: white; }
 .rp-admin__status--closed { background: #f8d7da; color: #721c24; }
 
 /* Admin table */

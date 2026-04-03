@@ -1,7 +1,7 @@
 // ABOUTME: HTML templates for the Rockpool unconference board.
 // ABOUTME: Renders board page, topic cards, pinch buttons, modals, and admin controls.
 
-import type { RpEvent, RpTopicWithPinches } from './types';
+import type { RpEvent, RpEventStatus, RpTopicWithPinches, RpPostWithReactions } from './types';
 import type { RockpoolIdentity } from './auth';
 
 /** Escape HTML special characters to prevent XSS. */
@@ -58,9 +58,19 @@ ${content}
 
 // --- Full board page ---
 
+/** Rotating prompts for post submission */
+const POST_PROMPTS = [
+  'What are you building with Claude Code?',
+  'Best thing you learned today?',
+  'Show us your laptop stickers!',
+  'What brought you here tonight?',
+  'Hot take on AI agents?',
+];
+
 export function rockpoolPage(opts: {
   event: RpEvent;
   topics: RpTopicWithPinches[];
+  posts: RpPostWithReactions[];
   identity: RockpoolIdentity;
   isAdmin: boolean;
   participantCount: number;
@@ -68,8 +78,9 @@ export function rockpoolPage(opts: {
   basePath: string;
   csrfToken?: string;
 }): string {
-  const { event, topics, identity, isAdmin, participantCount, assetVersion, basePath, csrfToken } = opts;
-  const isOpen = event.status === 'open';
+  const { event, topics, posts, identity, isAdmin, participantCount, assetVersion, basePath, csrfToken } = opts;
+  const isOpen = event.status !== 'archived';
+  const isLive = event.status === 'live';
 
   const header = `
   <header class="rp-header">
@@ -121,6 +132,46 @@ export function rockpoolPage(opts: {
     </form>
   </dialog>` : '';
 
+  // Posts section — only visible when event is live or archived
+  const prompt = POST_PROMPTS[Math.floor(Math.random() * POST_PROMPTS.length)];
+  const postsHtml = (isLive || event.status === 'archived') ? postsList({
+    posts, slug: event.slug, participantId: identity.id, isLive, isAdmin, basePath,
+  }) : '';
+
+  const postModal = isLive ? `
+  <dialog id="rp-post-modal" class="rp-modal">
+    <form class="rp-modal__form" hx-post="${basePath}/${escapeHtml(event.slug)}/post" hx-target="#rp-posts" hx-swap="innerHTML" hx-encoding="multipart/form-data" hx-on::after-request="if(event.detail.successful) { this.closest('dialog').close(); this.reset(); }">
+      <h2 class="rp-modal__title">${escapeHtml(prompt)}</h2>
+      <input type="hidden" name="prompt" value="${escapeHtml(prompt)}">
+      <label class="rp-modal__label">
+        Your message
+        <textarea name="caption" class="rp-modal__textarea" maxlength="280" rows="3" required placeholder="Share something..."></textarea>
+      </label>
+      <label class="rp-modal__label">
+        Selfie <span class="rp-modal__optional">(optional)</span>
+        <input type="file" name="image" accept="image/*" capture="user" class="rp-modal__input">
+      </label>
+      <div class="rp-modal__actions">
+        <button type="button" class="rp-btn rp-btn--ghost" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="submit" class="rp-btn rp-btn--primary">Post</button>
+      </div>
+    </form>
+  </dialog>` : '';
+
+  const postBtn = isLive ? `
+  <button class="rp-suggest rp-suggest--post" onclick="document.getElementById('rp-post-modal').showModal()">
+    📸 Post something
+  </button>` : '';
+
+  const postsSection = (isLive || event.status === 'archived') ? `
+    <div class="rp-section">
+      <h2 class="rp-section__title">Posts</h2>
+      ${postBtn}
+      <div id="rp-posts" hx-get="${basePath}/${escapeHtml(event.slug)}/posts" hx-trigger="every 10s" hx-swap="innerHTML">
+        ${postsHtml}
+      </div>
+    </div>` : '';
+
   const content = `
   <div class="rp-board">
     ${header}
@@ -133,6 +184,8 @@ export function rockpoolPage(opts: {
       ${topicsHtml}
     </div>
     ${suggestModal}
+    ${postsSection}
+    ${postModal}
   </div>`;
 
   return rockpoolLayout({ title: `Rockpool — ${escapeHtml(event.name)}`, content, assetVersion, csrfToken });
@@ -228,6 +281,88 @@ export function pinchButton(opts: {
   </button>`;
 }
 
+// --- Posts list (htmx partial) ---
+
+export function postsList(opts: {
+  posts: RpPostWithReactions[];
+  slug: string;
+  participantId: string;
+  isLive: boolean;
+  isAdmin: boolean;
+  basePath: string;
+}): string {
+  const { posts, slug, participantId, isLive, isAdmin, basePath } = opts;
+
+  if (posts.length === 0) {
+    return '<div class="rp-empty">No posts yet — be the first to share something!</div>';
+  }
+
+  return `<div class="rp-posts-grid">
+    ${posts.map(p => postCard({ post: p, slug, participantId, isLive, isAdmin, basePath })).join('')}
+  </div>`;
+}
+
+function postCard(opts: {
+  post: RpPostWithReactions;
+  slug: string;
+  participantId: string;
+  isLive: boolean;
+  isAdmin: boolean;
+  basePath: string;
+}): string {
+  const { post, slug, participantId, isLive, isAdmin, basePath } = opts;
+  const pendingClass = !post.approved ? ' rp-post--pending' : '';
+
+  const reactBtn = reactionButton({
+    postId: post.id,
+    slug,
+    reactionCount: post.reaction_count,
+    reacted: post.reacted_by_me,
+    isLive,
+    basePath,
+  });
+
+  const adminActions = isAdmin ? `
+    <div class="rp-card__admin">
+      ${!post.approved ? `<button class="rp-btn rp-btn--small rp-btn--call" hx-post="${basePath}/${escapeHtml(slug)}/admin/approve/${post.id}" hx-target="#rp-posts" hx-swap="innerHTML">Approve</button>` : ''}
+      <button class="rp-btn rp-btn--small rp-btn--danger" hx-post="${basePath}/${escapeHtml(slug)}/admin/reject/${post.id}" hx-target="#rp-posts" hx-swap="innerHTML" hx-confirm="Delete this post?">Delete</button>
+    </div>` : '';
+
+  return `
+  <div class="rp-post${pendingClass}" id="post-${post.id}">
+    ${post.image_url ? `<img class="rp-post__image" src="${escapeHtml(post.image_url)}" alt="" loading="lazy">` : ''}
+    <div class="rp-post__body">
+      <p class="rp-post__caption">${escapeHtml(post.caption)}</p>
+      ${post.prompt ? `<span class="rp-post__prompt">${escapeHtml(post.prompt)}</span>` : ''}
+      <span class="rp-card__author">— ${escapeHtml(post.author_name)}</span>
+    </div>
+    <div class="rp-post__react" id="react-${post.id}">
+      ${reactBtn}
+    </div>
+    ${adminActions}
+  </div>`;
+}
+
+// --- Reaction button (htmx partial for toggle) ---
+
+export function reactionButton(opts: {
+  postId: string;
+  slug: string;
+  reactionCount: number;
+  reacted: boolean;
+  isLive: boolean;
+  basePath: string;
+}): string {
+  const { postId, slug, reactionCount, reacted, isLive, basePath } = opts;
+  const activeClass = reacted ? ' rp-pinch--active' : '';
+  const disabled = isLive ? '' : ' disabled';
+
+  return `<button class="rp-pinch${activeClass}" hx-post="${basePath}/${escapeHtml(slug)}/react/${postId}" hx-target="#react-${postId}" hx-swap="innerHTML"${disabled}>
+    <span class="rp-pinch__claw">🦞</span>
+    <span class="rp-pinch__count">${reactionCount}</span>
+  </button>`;
+}
+
 // --- Supporters strip ---
 
 function supportersStrip(pinchers: { participant_name: string; is_me: boolean }[]): string {
@@ -304,15 +439,24 @@ export function nameModal(opts: {
 
 // --- Admin bar ---
 
+const STATUS_LABELS: Record<string, { label: string; cssClass: string; nextAction: string }> = {
+  'pre-event': { label: 'Pre-event', cssClass: 'open', nextAction: 'Go Live' },
+  'live': { label: 'Live', cssClass: 'live', nextAction: 'Archive' },
+  'archived': { label: 'Archived', cssClass: 'closed', nextAction: 'Reset to Pre-event' },
+  // Back-compat
+  'open': { label: 'Open', cssClass: 'open', nextAction: 'Go Live' },
+  'closed': { label: 'Closed', cssClass: 'closed', nextAction: 'Reset to Pre-event' },
+};
+
 function rockpoolAdminBar(event: RpEvent, basePath: string): string {
-  const isOpen = event.status === 'open';
+  const info = STATUS_LABELS[event.status] ?? STATUS_LABELS['pre-event'];
   return `
   <div class="rp-admin">
     <span class="rp-admin__label">Admin</span>
-    <span class="rp-admin__status rp-admin__status--${isOpen ? 'open' : 'closed'}">${isOpen ? 'Open' : 'Closed'}</span>
-    <button class="rp-btn rp-btn--small" hx-post="${basePath}/${escapeHtml(event.slug)}/admin/status" hx-target="#rp-topics" hx-swap="innerHTML">
-      ${isOpen ? 'Close voting' : 'Reopen voting'}
-    </button>
+    <span class="rp-admin__status rp-admin__status--${info.cssClass}">${info.label}</span>
+    <form method="POST" action="${basePath}/${escapeHtml(event.slug)}/admin/status" style="display:inline">
+      <button class="rp-btn rp-btn--small" type="submit">${info.nextAction}</button>
+    </form>
   </div>`;
 }
 

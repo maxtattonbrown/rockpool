@@ -20,7 +20,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ["rp_pinches", "rp_topics", "rp_events"]) {
+  for (const table of ["rp_reactions", "rp_posts", "rp_pinches", "rp_topics", "rp_events"]) {
     await env.DB.prepare(`DELETE FROM ${table}`).run();
   }
 });
@@ -179,8 +179,8 @@ describe("POST /rockpool/:slug/topic", () => {
     expect(html).toContain("My Topic");
   });
 
-  it("rejects topic when event is closed", async () => {
-    const event = await createRpEvent({ status: "closed" });
+  it("rejects topic when event is archived", async () => {
+    const event = await createRpEvent({ status: "archived" });
     const res = await anonRequest(`/rockpool/${event.slug}/topic`, {
       method: "POST",
       body: new URLSearchParams({ title: "Too Late" }),
@@ -234,8 +234,8 @@ describe("POST /rockpool/:slug/pinch/:topicId", () => {
     expect(html).toContain(">0<");
   });
 
-  it("rejects pinch when event is closed", async () => {
-    const event = await createRpEvent({ status: "closed" });
+  it("rejects pinch when event is archived", async () => {
+    const event = await createRpEvent({ status: "archived" });
     const topic = await createRpTopic(event.id);
     const res = await anonRequest(`/rockpool/${event.slug}/pinch/${topic.id}`, { method: "POST" });
     expect(res.status).toBe(403);
@@ -320,5 +320,247 @@ describe("anonymous identity", () => {
     });
     const html = await res.text();
     expect(html).toContain("Bob");
+  });
+});
+
+// --- Posts (live mode) ---
+
+describe("POST /rockpool/:slug/post", () => {
+  it("creates a text-only post when event is live", async () => {
+    const event = await createRpEvent({ status: "live" });
+    const form = new FormData();
+    form.set("caption", "Building an MCP server!");
+    form.set("prompt", "What are you building?");
+
+    const res = await anonRequest(`/rockpool/${event.slug}/post`, {
+      method: "POST",
+      body: form,
+    });
+    expect(res.status).toBe(200);
+
+    // Post is created but pending approval — verify via DB
+    const row = await env.DB.prepare("SELECT caption, approved FROM rp_posts WHERE event_id = ?").bind(event.id).first<{ caption: string; approved: number }>();
+    expect(row?.caption).toBe("Building an MCP server!");
+    expect(row?.approved).toBe(0);
+
+    // Admin can see pending posts
+    const adminRes = await adminRequest(`/rockpool/${event.slug}/posts`);
+    const adminHtml = await adminRes.text();
+    expect(adminHtml).toContain("Building an MCP server!");
+  });
+
+  it("rejects post when event is pre-event", async () => {
+    const event = await createRpEvent({ status: "pre-event" });
+    const form = new FormData();
+    form.set("caption", "Too early");
+
+    const res = await anonRequest(`/rockpool/${event.slug}/post`, {
+      method: "POST",
+      body: form,
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects post with empty caption", async () => {
+    const event = await createRpEvent({ status: "live" });
+    const form = new FormData();
+    form.set("caption", "");
+
+    const res = await anonRequest(`/rockpool/${event.slug}/post`, {
+      method: "POST",
+      body: form,
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+// --- Posts list partial ---
+
+describe("GET /rockpool/:slug/posts", () => {
+  it("returns posts for live event", async () => {
+    const event = await createRpEvent({ status: "live" });
+    // Insert an approved post directly
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 1)"
+    ).bind("post-1", event.id, "Alice", "anon-alice", "Hello from Alice").run();
+
+    const res = await anonRequest(`/rockpool/${event.slug}/posts`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Hello from Alice");
+  });
+
+  it("hides unapproved posts from non-admin", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("post-2", event.id, "Bob", "anon-bob", "Pending post").run();
+
+    const res = await anonRequest(`/rockpool/${event.slug}/posts`);
+    const html = await res.text();
+    expect(html).not.toContain("Pending post");
+  });
+
+  it("shows unapproved posts to admin", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("post-3", event.id, "Bob", "anon-bob", "Pending post").run();
+
+    const res = await adminRequest(`/rockpool/${event.slug}/posts`);
+    const html = await res.text();
+    expect(html).toContain("Pending post");
+    expect(html).toContain("rp-post--pending");
+  });
+});
+
+// --- Reactions ---
+
+describe("POST /rockpool/:slug/react/:postId", () => {
+  it("toggles reaction on a post", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 1)"
+    ).bind("post-r1", event.id, "Alice", "anon-alice", "React to this").run();
+
+    const res = await anonRequest(`/rockpool/${event.slug}/react/post-r1`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("rp-pinch--active");
+    expect(html).toContain(">1<");
+  });
+
+  it("unreacts on second toggle", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 1)"
+    ).bind("post-r2", event.id, "Alice", "anon-alice", "Toggle me").run();
+
+    await anonRequest(`/rockpool/${event.slug}/react/post-r2`, { method: "POST" });
+    const res = await anonRequest(`/rockpool/${event.slug}/react/post-r2`, { method: "POST" });
+    const html = await res.text();
+    expect(html).not.toContain("rp-pinch--active");
+    expect(html).toContain(">0<");
+  });
+
+  it("rejects reaction when event is archived", async () => {
+    const event = await createRpEvent({ status: "archived" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 1)"
+    ).bind("post-r3", event.id, "Alice", "anon-alice", "Old post").run();
+
+    const res = await anonRequest(`/rockpool/${event.slug}/react/post-r3`, { method: "POST" });
+    expect(res.status).toBe(403);
+  });
+});
+
+// --- Admin: post moderation ---
+
+describe("admin post moderation", () => {
+  it("approves a pending post", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("post-m1", event.id, "Bob", "anon-bob", "Approve me").run();
+
+    const res = await adminRequest(`/rockpool/${event.slug}/admin/approve/post-m1`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Approve me");
+    expect(html).not.toContain("rp-post--pending");
+  });
+
+  it("rejects (deletes) a post", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("post-m2", event.id, "Bob", "anon-bob", "Delete me").run();
+
+    const res = await adminRequest(`/rockpool/${event.slug}/admin/reject/post-m2`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("Delete me");
+  });
+
+  it("rejects moderation from non-admin", async () => {
+    const event = await createRpEvent({ status: "live" });
+    await env.DB.prepare(
+      "INSERT INTO rp_posts (id, event_id, author_name, author_id, caption, approved) VALUES (?, ?, ?, ?, ?, 0)"
+    ).bind("post-m3", event.id, "Bob", "anon-bob", "No access").run();
+
+    const res = await anonRequest(`/rockpool/${event.slug}/admin/approve/post-m3`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(403);
+  });
+});
+
+// --- Event status lifecycle ---
+
+describe("event status lifecycle", () => {
+  it("cycles through pre-event → live → archived → pre-event", async () => {
+    const event = await createRpEvent({ status: "pre-event" });
+
+    // pre-event → live
+    let res = await adminRequest(`/rockpool/${event.slug}/admin/status`, { method: "POST" });
+    expect(res.status).toBe(302);
+    let row = await env.DB.prepare("SELECT status FROM rp_events WHERE id = ?").bind(event.id).first<{ status: string }>();
+    expect(row?.status).toBe("live");
+
+    // live → archived
+    res = await adminRequest(`/rockpool/${event.slug}/admin/status`, { method: "POST" });
+    expect(res.status).toBe(302);
+    row = await env.DB.prepare("SELECT status FROM rp_events WHERE id = ?").bind(event.id).first<{ status: string }>();
+    expect(row?.status).toBe("archived");
+
+    // archived → pre-event
+    res = await adminRequest(`/rockpool/${event.slug}/admin/status`, { method: "POST" });
+    expect(res.status).toBe(302);
+    row = await env.DB.prepare("SELECT status FROM rp_events WHERE id = ?").bind(event.id).first<{ status: string }>();
+    expect(row?.status).toBe("pre-event");
+  });
+
+  it("allows topics in pre-event but not posts", async () => {
+    const event = await createRpEvent({ status: "pre-event" });
+
+    // Topic should work
+    const topicRes = await anonRequest(`/rockpool/${event.slug}/topic`, {
+      method: "POST",
+      body: new URLSearchParams({ title: "Pre-event topic" }),
+    });
+    expect(topicRes.status).toBe(200);
+
+    // Post should be rejected
+    const form = new FormData();
+    form.set("caption", "Too early for posts");
+    const postRes = await anonRequest(`/rockpool/${event.slug}/post`, {
+      method: "POST",
+      body: form,
+    });
+    expect(postRes.status).toBe(403);
+  });
+
+  it("allows both topics and posts when live", async () => {
+    const event = await createRpEvent({ status: "live" });
+
+    const topicRes = await anonRequest(`/rockpool/${event.slug}/topic`, {
+      method: "POST",
+      body: new URLSearchParams({ title: "Live topic" }),
+    });
+    expect(topicRes.status).toBe(200);
+
+    const form = new FormData();
+    form.set("caption", "Live post");
+    const postRes = await anonRequest(`/rockpool/${event.slug}/post`, {
+      method: "POST",
+      body: form,
+    });
+    expect(postRes.status).toBe(200);
   });
 });
