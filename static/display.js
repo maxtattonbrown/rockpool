@@ -41,13 +41,14 @@
            ay < by + bh + CARD_PAD && ay + ah + CARD_PAD > by;
   }
 
-  function findOpenPosition() {
+  function findOpenPosition(hasImage) {
     var vw = window.innerWidth;
     var vh = window.innerHeight;
-    var maxY = vh - 200 - CARD_MARGIN;
-    var estH = 220;
+    var estH = hasImage ? 420 : 160;
+    var maxY = vh - estH - 120 - CARD_MARGIN;
+    if (maxY < CARD_MARGIN) maxY = CARD_MARGIN;
 
-    for (var attempt = 0; attempt < 40; attempt++) {
+    for (var attempt = 0; attempt < 60; attempt++) {
       var x = CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2);
       var y = CARD_MARGIN + Math.random() * maxY;
       var overlap = false;
@@ -61,10 +62,8 @@
       if (!overlap) return { x: x, y: y };
     }
 
-    return {
-      x: CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2),
-      y: CARD_MARGIN + Math.random() * maxY,
-    };
+    // No room found — return null so caller can skip this card
+    return null;
   }
 
   function buildCardHTML(card) {
@@ -86,8 +85,11 @@
   }
 
   function showCard(card) {
-    if (visibleCards.has(card.id)) return;
-    if (visibleCards.size >= MAX_VISIBLE) return;
+    if (visibleCards.has(card.id)) return false;
+    if (visibleCards.size >= MAX_VISIBLE) return false;
+
+    var pos = findOpenPosition(!!card.imageUrl);
+    if (!pos) return false; // No room — try again later
 
     var el = document.createElement('div');
     var topicClass = card.type === 'topic' ? ' dp-card--topic' : '';
@@ -96,8 +98,6 @@
     el.innerHTML = buildCardHTML(card);
     el.addEventListener('animationend', function () { el.classList.remove('dp-card--new'); });
     cardsLayer.appendChild(el);
-
-    var pos = findOpenPosition();
     var rotation = (Math.random() - 0.5) * 4;
     var lifetime = card.type === 'post' ? CARD_LIFETIME_POST : CARD_LIFETIME_TOPIC;
     // Selfies with images get extra time
@@ -127,6 +127,8 @@
       var rect = el.getBoundingClientRect();
       data.h = rect.height;
     });
+
+    return true;
   }
 
   function updateCards() {
@@ -166,12 +168,18 @@
       visibleCards.delete(toRemove[i]);
     }
 
-    // Fill empty slots from queue
-    while (visibleCards.size < MAX_VISIBLE && showQueue.length > 0) {
-      var nextId = showQueue.shift();
+    // Fill empty slots from queue (one per frame to stagger appearances)
+    if (visibleCards.size < MAX_VISIBLE && showQueue.length > 0) {
+      var nextId = showQueue[0];
       var cardData = allKnownCards.find(function (c) { return c.id === nextId; });
       if (cardData && !visibleCards.has(nextId)) {
-        showCard(cardData);
+        if (showCard(cardData)) {
+          showQueue.shift(); // Placed successfully
+        } else {
+          showQueue.shift(); // Can't fit — skip for now, will come back around
+        }
+      } else {
+        showQueue.shift(); // Card no longer exists or already visible
       }
     }
 
