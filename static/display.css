@@ -42,14 +42,15 @@ html, body {
   pointer-events: none;
 }
 
-#crabs-layer { z-index: 10; }
+#crabs-layer { z-index: 1; }    /* behind cards */
+#cards-layer { z-index: 5; }    /* in front of crabs */
 #particles-layer { z-index: 20; }
 
 /* Floating cards */
 
 .dp-card {
   position: absolute;
-  width: 260px;
+  width: 280px;
   background: var(--dp-surface);
   border: var(--dp-border);
   border-radius: var(--dp-radius);
@@ -215,9 +216,9 @@ html, body {
   font-size: 18px;
   line-height: 1.1;
   color: #ffaf87;
+  opacity: 0.5;
   margin: 0;
   pointer-events: none;
-  filter: drop-shadow(2px 2px 6px rgba(0,0,0,0.6));
   white-space: pre;
   letter-spacing: 0;
 }

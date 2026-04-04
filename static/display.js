@@ -1,24 +1,26 @@
 // ABOUTME: Display mode animation engine for Rockpool projector view.
-// ABOUTME: Polls for cards, renders them as floating DOM elements, manages crab mascots.
+// ABOUTME: Rotating card carousel with Claude Code crab mascots swimming behind.
 
 (function () {
   'use strict';
 
-  const config = window.ROCKPOOL_CONFIG;
-  const cardsLayer = document.getElementById('cards-layer');
+  var config = window.ROCKPOOL_CONFIG;
+  var cardsLayer = document.getElementById('cards-layer');
+  var crabsLayer = document.getElementById('crabs-layer');
+  var particlesLayer = document.getElementById('particles-layer');
 
-  // Track which cards are already on screen
-  const activeCards = new Map(); // id -> { el, x, y, vx, vy, w, h }
+  // --- Config ---
 
-  // --- Card floating physics ---
+  var MAX_VISIBLE = 8;          // max cards on screen at once
+  var CARD_LIFETIME_POST = 1500; // frames (~25s at 60fps) — selfie posts
+  var CARD_LIFETIME_TOPIC = 900; // frames (~15s) — text topics
+  var CARD_FADE_FRAMES = 60;    // 1 second fade out
+  var CARD_WIDTH = 280;
+  var CARD_PAD = 24;
+  var CARD_MARGIN = 30;
+  var CARD_SWAY = 0.015;        // barely perceptible sway
 
-  const CARD_SPEED = 0.12;      // px per frame (slow, gentle drift)
-  const CARD_DRIFT = 0.008;     // very gentle random drift
-  const CARD_MARGIN = 20;       // keep cards away from edges
-  const CARD_WIDTH = 260;
-  const CARD_PAD = 16;          // minimum gap between cards
-
-  // --- Util: all user strings are escaped before DOM insertion ---
+  // --- Util ---
 
   function esc(str) {
     if (!str) return '';
@@ -27,67 +29,31 @@
     return d.innerHTML;
   }
 
-  function randomVelocity() {
-    var angle = Math.random() * Math.PI * 2;
-    return {
-      vx: Math.cos(angle) * CARD_SPEED,
-      vy: Math.sin(angle) * CARD_SPEED,
-    };
-  }
+  // --- Card pool: all known cards from server ---
 
-  function buildCardHTML(card) {
-    // All user-supplied fields are escaped via esc() to prevent XSS
-    if (card.type === 'topic') {
-      var calledClass = card.called ? ' dp-card--called' : '';
-      return '<div class="dp-card__body">'
-        + '<div class="dp-card__title">' + esc(card.title) + '</div>'
-        + (card.description ? '<div class="dp-card__desc">' + esc(card.description) + '</div>' : '')
-        + '<div class="dp-card__author">&mdash; ' + esc(card.author) + '</div>'
-        + '</div>'
-        + (card.pinches > 0 ? '<div class="dp-card__pinches">🦞 ' + card.pinches + '</div>' : '');
-    }
-    return (card.imageUrl ? '<img class="dp-card__image" src="' + esc(card.imageUrl) + '" alt="" loading="lazy">' : '')
-      + '<div class="dp-card__body">'
-      + '<div class="dp-card__caption">' + esc(card.caption) + '</div>'
-      + '<div class="dp-card__author">&mdash; ' + esc(card.author) + '</div>'
-      + (card.prompt ? '<div class="dp-card__prompt">' + esc(card.prompt) + '</div>' : '')
-      + '</div>'
-      + (card.reactions > 0 ? '<div class="dp-card__reactions">🦞 ' + card.reactions + '</div>' : '');
-  }
-
-  function createCardElement(card) {
-    var el = document.createElement('div');
-    var topicClass = card.type === 'topic' ? ' dp-card--topic' : '';
-    var calledClass = card.called ? ' dp-card--called' : '';
-    el.className = 'dp-card dp-card--new' + topicClass + calledClass;
-    el.innerHTML = buildCardHTML(card);
-
-    el.addEventListener('animationend', function () {
-      el.classList.remove('dp-card--new');
-    });
-
-    return el;
-  }
+  var allKnownCards = [];       // full list from polling
+  var visibleCards = new Map();  // id -> { el, x, y, rotation, age, lifetime, fading }
+  var recentlyShown = new Set(); // ids shown recently, to rotate fairly
+  var showQueue = [];            // ids queued to show next
 
   function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
     return ax < bx + bw + CARD_PAD && ax + aw + CARD_PAD > bx &&
            ay < by + bh + CARD_PAD && ay + ah + CARD_PAD > by;
   }
 
-  function placeCardRandomly() {
+  function findOpenPosition() {
     var vw = window.innerWidth;
     var vh = window.innerHeight;
-    var maxY = vh - 300 - CARD_MARGIN * 2;
-    var estH = 200;
+    var maxY = vh - 200 - CARD_MARGIN;
+    var estH = 220;
 
-    // Try up to 30 positions to avoid overlapping existing cards
-    for (var attempt = 0; attempt < 30; attempt++) {
+    for (var attempt = 0; attempt < 40; attempt++) {
       var x = CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2);
       var y = CARD_MARGIN + Math.random() * maxY;
       var overlap = false;
 
-      activeCards.forEach(function (c) {
-        if (rectsOverlap(x, y, CARD_WIDTH, estH, c.x, c.y, c.w, c.h)) {
+      visibleCards.forEach(function (c) {
+        if (!c.fading && rectsOverlap(x, y, CARD_WIDTH, estH, c.x, c.y, CARD_WIDTH, c.h || estH)) {
           overlap = true;
         }
       });
@@ -95,110 +61,147 @@
       if (!overlap) return { x: x, y: y };
     }
 
-    // Fallback: place it anyway
     return {
       x: CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2),
       y: CARD_MARGIN + Math.random() * maxY,
     };
   }
 
-  function addCard(card) {
-    if (activeCards.has(card.id)) return;
+  function buildCardHTML(card) {
+    if (card.type === 'topic') {
+      return '<div class="dp-card__body">'
+        + '<div class="dp-card__title">' + esc(card.title) + '</div>'
+        + (card.description ? '<div class="dp-card__desc">' + esc(card.description) + '</div>' : '')
+        + '<div class="dp-card__author">&mdash; ' + esc(card.author) + '</div>'
+        + '</div>'
+        + (card.pinches > 0 ? '<div class="dp-card__pinches">\uD83E\uDD9E ' + card.pinches + '</div>' : '');
+    }
+    return (card.imageUrl ? '<img class="dp-card__image" src="' + esc(card.imageUrl) + '" alt="" loading="lazy">' : '')
+      + '<div class="dp-card__body">'
+      + '<div class="dp-card__caption">' + esc(card.caption) + '</div>'
+      + '<div class="dp-card__author">&mdash; ' + esc(card.author) + '</div>'
+      + (card.prompt ? '<div class="dp-card__prompt">' + esc(card.prompt) + '</div>' : '')
+      + '</div>'
+      + (card.reactions > 0 ? '<div class="dp-card__reactions">\uD83E\uDD9E ' + card.reactions + '</div>' : '');
+  }
 
-    var el = createCardElement(card);
+  function showCard(card) {
+    if (visibleCards.has(card.id)) return;
+    if (visibleCards.size >= MAX_VISIBLE) return;
+
+    var el = document.createElement('div');
+    var topicClass = card.type === 'topic' ? ' dp-card--topic' : '';
+    var calledClass = card.called ? ' dp-card--called' : '';
+    el.className = 'dp-card dp-card--new' + topicClass + calledClass;
+    el.innerHTML = buildCardHTML(card);
+    el.addEventListener('animationend', function () { el.classList.remove('dp-card--new'); });
     cardsLayer.appendChild(el);
 
-    var pos = placeCardRandomly();
-    var vel = randomVelocity();
+    var pos = findOpenPosition();
     var rotation = (Math.random() - 0.5) * 4;
+    var lifetime = card.type === 'post' ? CARD_LIFETIME_POST : CARD_LIFETIME_TOPIC;
+    // Selfies with images get extra time
+    if (card.imageUrl) lifetime = Math.floor(lifetime * 1.3);
 
     el.style.transform = 'translate(' + pos.x + 'px, ' + pos.y + 'px) rotate(' + rotation + 'deg)';
+    el.style.opacity = '1';
 
     var data = {
       el: el,
       x: pos.x,
       y: pos.y,
-      vx: vel.vx,
-      vy: vel.vy,
+      baseX: pos.x,
+      baseY: pos.y,
       rotation: rotation,
       w: CARD_WIDTH,
-      h: 200,
+      h: 220,
+      age: 0,
+      lifetime: lifetime,
+      fading: false,
+      swayPhase: Math.random() * Math.PI * 2,
     };
-    activeCards.set(card.id, data);
+    visibleCards.set(card.id, data);
+    recentlyShown.add(card.id);
 
-    // Measure actual height after render
     requestAnimationFrame(function () {
       var rect = el.getBoundingClientRect();
       data.h = rect.height;
     });
   }
 
-  function updateCardPositions() {
-    var vw = window.innerWidth;
-    var vh = window.innerHeight;
-    var hudHeight = 100;
-    var cards = [];
-    activeCards.forEach(function (c) { cards.push(c); });
+  function updateCards() {
+    var toRemove = [];
 
-    // Move each card
-    for (var i = 0; i < cards.length; i++) {
-      var card = cards[i];
-      card.vx += (Math.random() - 0.5) * CARD_DRIFT;
-      card.vy += (Math.random() - 0.5) * CARD_DRIFT;
+    visibleCards.forEach(function (card, id) {
+      card.age++;
 
-      var speed = Math.sqrt(card.vx * card.vx + card.vy * card.vy);
-      if (speed > CARD_SPEED * 1.5) {
-        card.vx = (card.vx / speed) * CARD_SPEED;
-        card.vy = (card.vy / speed) * CARD_SPEED;
+      // Gentle sway around home position (barely perceptible)
+      card.swayPhase += 0.005;
+      card.x = card.baseX + Math.sin(card.swayPhase) * 3;
+      card.y = card.baseY + Math.cos(card.swayPhase * 0.7) * 2;
+
+      // Start fading when lifetime expires
+      if (card.age > card.lifetime && !card.fading) {
+        card.fading = true;
+        card.fadeAge = 0;
       }
 
-      card.x += card.vx;
-      card.y += card.vy;
-
-      // Bounce off edges
-      if (card.x < CARD_MARGIN) { card.x = CARD_MARGIN; card.vx = Math.abs(card.vx); }
-      if (card.x > vw - card.w - CARD_MARGIN) { card.x = vw - card.w - CARD_MARGIN; card.vx = -Math.abs(card.vx); }
-      if (card.y < CARD_MARGIN) { card.y = CARD_MARGIN; card.vy = Math.abs(card.vy); }
-      if (card.y > vh - card.h - hudHeight - CARD_MARGIN) { card.y = vh - card.h - hudHeight - CARD_MARGIN; card.vy = -Math.abs(card.vy); }
-    }
-
-    // Separate overlapping cards — push apart gently
-    var SEP_FORCE = 0.15;
-    for (var a = 0; a < cards.length; a++) {
-      for (var b = a + 1; b < cards.length; b++) {
-        var ca = cards[a];
-        var cb = cards[b];
-        if (rectsOverlap(ca.x, ca.y, ca.w, ca.h, cb.x, cb.y, cb.w, cb.h)) {
-          // Push apart based on center-to-center direction
-          var acx = ca.x + ca.w / 2;
-          var acy = ca.y + ca.h / 2;
-          var bcx = cb.x + cb.w / 2;
-          var bcy = cb.y + cb.h / 2;
-          var dx = acx - bcx;
-          var dy = acy - bcy;
-          var dist = Math.sqrt(dx * dx + dy * dy) || 1;
-          var nx = dx / dist;
-          var ny = dy / dist;
-
-          ca.vx += nx * SEP_FORCE;
-          ca.vy += ny * SEP_FORCE;
-          cb.vx -= nx * SEP_FORCE;
-          cb.vy -= ny * SEP_FORCE;
-
-          // Also nudge positions directly to resolve overlap faster
-          ca.x += nx * 0.5;
-          ca.y += ny * 0.5;
-          cb.x -= nx * 0.5;
-          cb.y -= ny * 0.5;
+      if (card.fading) {
+        card.fadeAge++;
+        var opacity = 1 - (card.fadeAge / CARD_FADE_FRAMES);
+        if (opacity <= 0) {
+          toRemove.push(id);
+          return;
         }
+        card.el.style.opacity = String(opacity);
+      }
+
+      card.el.style.transform = 'translate(' + card.x + 'px, ' + card.y + 'px) rotate(' + card.rotation + 'deg)';
+    });
+
+    // Remove faded cards
+    for (var i = 0; i < toRemove.length; i++) {
+      var card = visibleCards.get(toRemove[i]);
+      if (card) card.el.remove();
+      visibleCards.delete(toRemove[i]);
+    }
+
+    // Fill empty slots from queue
+    while (visibleCards.size < MAX_VISIBLE && showQueue.length > 0) {
+      var nextId = showQueue.shift();
+      var cardData = allKnownCards.find(function (c) { return c.id === nextId; });
+      if (cardData && !visibleCards.has(nextId)) {
+        showCard(cardData);
       }
     }
 
-    // Apply transforms
-    for (var k = 0; k < cards.length; k++) {
-      var c = cards[k];
-      c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px) rotate(' + c.rotation + 'deg)';
+    // If queue is empty and we have room, refill from pool
+    if (showQueue.length === 0 && visibleCards.size < MAX_VISIBLE && allKnownCards.length > 0) {
+      rebuildQueue();
     }
+  }
+
+  function rebuildQueue() {
+    // Prioritize: (1) never-shown cards, (2) posts over topics, (3) posts with images
+    var unshown = allKnownCards.filter(function (c) {
+      return !recentlyShown.has(c.id) && !visibleCards.has(c.id);
+    });
+
+    if (unshown.length === 0) {
+      // Everyone's been shown — reset and go around again
+      recentlyShown.clear();
+      visibleCards.forEach(function (_, id) { recentlyShown.add(id); });
+      unshown = allKnownCards.filter(function (c) { return !visibleCards.has(c.id); });
+    }
+
+    // Sort: image posts first, then text posts, then topics
+    unshown.sort(function (a, b) {
+      var scoreA = (a.type === 'post' ? 2 : 0) + (a.imageUrl ? 1 : 0);
+      var scoreB = (b.type === 'post' ? 2 : 0) + (b.imageUrl ? 1 : 0);
+      return scoreB - scoreA;
+    });
+
+    showQueue = unshown.map(function (c) { return c.id; });
   }
 
   // --- Polling ---
@@ -209,33 +212,40 @@
       if (!res.ok) return;
       var data = await res.json();
 
-      var allCards = data.posts.map(function (p) { return Object.assign({}, p, { type: 'post' }); })
+      var newCards = data.posts.map(function (p) { return Object.assign({}, p, { type: 'post' }); })
         .concat(data.topics.map(function (t) { return Object.assign({}, t, { type: 'topic' }); }));
 
-      var currentIds = new Set(allCards.map(function (c) { return c.id; }));
+      // Detect genuinely new cards (not seen before)
+      var oldIds = new Set(allKnownCards.map(function (c) { return c.id; }));
+      var brandNew = newCards.filter(function (c) { return !oldIds.has(c.id); });
 
-      // Add new cards
-      allCards.forEach(function (card) { addCard(card); });
+      allKnownCards = newCards;
 
-      // Remove deleted cards
-      activeCards.forEach(function (card, id) {
-        if (!currentIds.has(id)) {
-          card.el.remove();
-          activeCards.delete(id);
+      // Remove cards from display that were deleted server-side
+      var currentIds = new Set(newCards.map(function (c) { return c.id; }));
+      visibleCards.forEach(function (card, id) {
+        if (!currentIds.has(id) && !card.fading) {
+          card.fading = true;
+          card.fadeAge = 0;
         }
       });
 
-      // Update reaction/pinch counts
-      allCards.forEach(function (card) {
-        var existing = activeCards.get(card.id);
-        if (!existing) return;
+      // Brand-new cards jump to front of queue
+      for (var i = brandNew.length - 1; i >= 0; i--) {
+        showQueue.unshift(brandNew[i].id);
+      }
+
+      // Update counts on visible cards
+      newCards.forEach(function (card) {
+        var vis = visibleCards.get(card.id);
+        if (!vis) return;
         if (card.type === 'post' && card.reactions > 0) {
-          var reactEl = existing.el.querySelector('.dp-card__reactions');
-          if (reactEl) reactEl.textContent = '🦞 ' + card.reactions;
+          var el = vis.el.querySelector('.dp-card__reactions');
+          if (el) el.textContent = '\uD83E\uDD9E ' + card.reactions;
         }
         if (card.type === 'topic' && card.pinches > 0) {
-          var pinchEl = existing.el.querySelector('.dp-card__pinches');
-          if (pinchEl) pinchEl.textContent = '🦞 ' + card.pinches;
+          var el2 = vis.el.querySelector('.dp-card__pinches');
+          if (el2) el2.textContent = '\uD83E\uDD9E ' + card.pinches;
         }
       });
     } catch (e) {
@@ -244,56 +254,50 @@
   }
 
   // --- Crab mascots ---
-  // The Claude Code mascot — exact block characters from the real CLI.
-  // Eyes are formed by missing quadrants in ▛ and ▜.
+  // Claude Code mascot — block characters from the real CLI.
+  // Crabs swim BEHIND cards, slowly and calmly.
 
   var CRAB_BODY = [
-    ' \u2590\u259b\u2588\u2588\u2588\u259c\u258c ',  //  ▐▛███▜▌
-    '\u259d\u259c\u2588\u2588\u2588\u2588\u2588\u259b\u2598',  // ▝▜█████▛▘
+    ' \u2590\u259b\u2588\u2588\u2588\u259c\u258c ',
+    '\u259d\u259c\u2588\u2588\u2588\u2588\u2588\u259b\u2598',
   ];
   var CRAB_LEGS = [
-    '  \u2598\u2598 \u259d\u259d  ',  //   ▘▘ ▝▝
-    '  \u259d\u259d \u2598\u2598  ',  //   ▝▝ ▘▘
+    '  \u2598\u2598 \u259d\u259d  ',
+    '  \u259d\u259d \u2598\u2598  ',
   ];
 
-  var crabsLayer = document.getElementById('crabs-layer');
-  var particlesLayer = document.getElementById('particles-layer');
   var crabs = [];
-  var CRAB_COUNT = 4;
-  var CRAB_SIZE = 58; // approx rendered size at 18px font
+  var CRAB_COUNT = 3;
+  var CRAB_SIZE = 58;
+  var CRAB_MAX_DX = 0.2;       // max horizontal speed
 
-  function buildCrabHTML(legFrame) {
-    var lines = CRAB_BODY.concat([CRAB_LEGS[legFrame]]);
-    return lines.join('\n');
+  function buildCrabText(legFrame) {
+    return CRAB_BODY.concat([CRAB_LEGS[legFrame]]).join('\n');
   }
 
   function spawnCrab() {
     var el = document.createElement('pre');
     el.className = 'dp-crab';
-    el.textContent = buildCrabHTML(0);
+    el.textContent = buildCrabText(0);
     crabsLayer.appendChild(el);
 
     var vw = window.innerWidth;
     var vh = window.innerHeight;
     var goingRight = Math.random() > 0.5;
 
-    var crab = {
+    crabs.push({
       el: el,
       x: CARD_MARGIN + Math.random() * (vw - CRAB_SIZE - CARD_MARGIN * 2),
-      y: vh * 0.4 + Math.random() * (vh * 0.4),
-      dx: (goingRight ? 1 : -1) * (0.3 + Math.random() * 0.3),
+      y: vh * 0.3 + Math.random() * (vh * 0.5),
+      dx: (goingRight ? 1 : -1) * (0.08 + Math.random() * 0.12),
       vy: 0,
       goingRight: goingRight,
-      zipTimer: 20 + Math.floor(Math.random() * 30),
+      zipTimer: 40 + Math.floor(Math.random() * 60),
       zipping: false,
       zipFramesLeft: 0,
-      sittingOn: null,    // card id if sitting on a card
-      sitTimer: 0,
       legFrame: 0,
       legTimer: 0,
-    };
-    crabs.push(crab);
-    return crab;
+    });
   }
 
   function updateCrabs() {
@@ -304,88 +308,62 @@
     for (var i = 0; i < crabs.length; i++) {
       var c = crabs[i];
 
-      // Sitting on a card — stay still briefly
-      if (c.sittingOn) {
-        c.sitTimer--;
-        if (c.sitTimer <= 0) {
-          c.sittingOn = null;
-          c.vy = -0.5; // Jump off
-        }
-        c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px)' + (c.goingRight ? '' : ' scaleX(-1)');
-        continue;
-      }
-
-      // Animate legs — swap frame every 8 ticks while zipping
+      // Animate legs while zipping
       c.legTimer++;
-      if (c.zipping && c.legTimer >= 8) {
+      if (c.zipping && c.legTimer >= 10) {
         c.legFrame = 1 - c.legFrame;
         c.legTimer = 0;
-        c.el.textContent = buildCrabHTML(c.legFrame);
+        c.el.textContent = buildCrabText(c.legFrame);
       }
 
-      // Propulsion: sink slowly, then zip upward periodically
+      // Propulsion: sink gently, zip upward periodically
       if (!c.zipping) {
         c.zipTimer--;
-        c.vy = Math.min(c.vy + 0.015, 0.2); // Gentle sink
+        c.vy = Math.min(c.vy + 0.008, 0.1);
         if (c.zipTimer <= 0) {
           c.zipping = true;
-          c.zipFramesLeft = 10 + Math.floor(Math.random() * 10);
+          c.zipFramesLeft = 8 + Math.floor(Math.random() * 8);
         }
       } else {
-        c.vy = -0.6; // Zip upward
+        c.vy = -0.3;
         c.zipFramesLeft--;
         if (c.zipFramesLeft <= 0) {
           c.zipping = false;
-          c.vy = -0.1;
-          c.zipTimer = 20 + Math.floor(Math.random() * 30);
+          c.vy = -0.05;
+          c.zipTimer = 40 + Math.floor(Math.random() * 60);
         }
       }
 
       c.x += c.dx;
       c.y += c.vy;
 
-      // Bounce off edges
+      // Clamp horizontal speed to prevent runaway
+      if (c.dx > CRAB_MAX_DX) c.dx = CRAB_MAX_DX;
+      if (c.dx < -CRAB_MAX_DX) c.dx = -CRAB_MAX_DX;
+
+      // Soft bounce off edges — just reverse, don't add energy
       if (c.x < CARD_MARGIN) { c.x = CARD_MARGIN; c.dx = Math.abs(c.dx); c.goingRight = true; }
       if (c.x > vw - CRAB_SIZE - CARD_MARGIN) { c.x = vw - CRAB_SIZE - CARD_MARGIN; c.dx = -Math.abs(c.dx); c.goingRight = false; }
-      if (c.y < CARD_MARGIN) { c.y = CARD_MARGIN; c.vy = Math.abs(c.vy); }
-      if (c.y > vh - CRAB_SIZE - hudHeight) { c.y = vh - CRAB_SIZE - hudHeight; c.vy = -Math.abs(c.vy); }
-
-      // Check card collisions — nudge cards, sometimes sit on them
-      activeCards.forEach(function (card) {
-        var cx = c.x + CRAB_SIZE / 2;
-        var cy = c.y + CRAB_SIZE / 2;
-        if (cx > card.x && cx < card.x + card.w && cy > card.y && cy < card.y + card.h) {
-          // Nudge the card slightly in crab's direction
-          card.vx += c.dx * 0.1;
-          card.vy += c.vy * 0.05;
-
-          // Occasionally sit on top of the card
-          if (!c.sittingOn && Math.random() < 0.01) {
-            c.sittingOn = true;
-            c.sitTimer = 60 + Math.floor(Math.random() * 120); // Sit for 1-3 seconds
-            c.y = card.y - CRAB_SIZE + 5; // Perch on top edge
-          }
-        }
-      });
+      if (c.y < CARD_MARGIN) { c.y = CARD_MARGIN; c.vy = 0; }
+      if (c.y > vh - CRAB_SIZE - hudHeight) { c.y = vh - CRAB_SIZE - hudHeight; c.vy = 0; }
 
       c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px)' + (c.goingRight ? '' : ' scaleX(-1)');
     }
 
-    // Check crab-crab collisions — spawn hearts
+    // Crab-crab collisions — hearts + gentle push
     for (var a = 0; a < crabs.length; a++) {
       for (var b = a + 1; b < crabs.length; b++) {
         var ca = crabs[a];
         var cb = crabs[b];
         var dist = Math.sqrt(Math.pow(ca.x - cb.x, 2) + Math.pow(ca.y - cb.y, 2));
-        if (dist < CRAB_SIZE * 1.5) {
-          // Spawn heart between them (with cooldown via random chance)
-          if (Math.random() < 0.02) {
+        if (dist < CRAB_SIZE * 1.2) {
+          if (Math.random() < 0.015) {
             spawnHeart((ca.x + cb.x) / 2 + CRAB_SIZE / 2, Math.min(ca.y, cb.y) - 10);
           }
-          // Push them apart gently
-          var push = 0.3;
-          if (ca.x < cb.x) { ca.dx -= push; cb.dx += push; }
-          else { ca.dx += push; cb.dx -= push; }
+          // Gentle push — don't add speed, just swap directions
+          var tmpDx = ca.dx;
+          ca.dx = cb.dx;
+          cb.dx = tmpDx;
         }
       }
     }
@@ -398,28 +376,6 @@
     el.style.left = x + 'px';
     el.style.top = y + 'px';
     particlesLayer.appendChild(el);
-
-    // Also spawn a few sparks
-    for (var i = 0; i < 5; i++) {
-      spawnSpark(x + (Math.random() - 0.5) * 30, y + (Math.random() - 0.5) * 20);
-    }
-
-    el.addEventListener('animationend', function () { el.remove(); });
-  }
-
-  function spawnSpark(x, y) {
-    var el = document.createElement('div');
-    el.className = 'dp-spark';
-    el.style.left = x + 'px';
-    el.style.top = y + 'px';
-
-    // Random direction
-    var angle = Math.random() * Math.PI * 2;
-    var dist = 20 + Math.random() * 40;
-    el.style.setProperty('--dx', Math.cos(angle) * dist + 'px');
-    el.style.setProperty('--dy', Math.sin(angle) * dist + 'px');
-
-    particlesLayer.appendChild(el);
     el.addEventListener('animationend', function () { el.remove(); });
   }
 
@@ -430,8 +386,6 @@
     if (!qrContainer) return;
 
     var boardUrl = window.location.origin + config.boardUrl;
-
-    // Use QR code API service for simplicity
     var img = document.createElement('img');
     img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent(boardUrl);
     img.alt = 'QR Code';
@@ -442,7 +396,7 @@
   // --- Animation loop ---
 
   function animate() {
-    updateCardPositions();
+    updateCards();
     updateCrabs();
     requestAnimationFrame(animate);
   }
@@ -454,7 +408,6 @@
     pollCards();
     setInterval(pollCards, config.pollInterval);
 
-    // Spawn crabs
     for (var i = 0; i < CRAB_COUNT; i++) {
       spawnCrab();
     }
