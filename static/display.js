@@ -260,7 +260,7 @@
   var particlesLayer = document.getElementById('particles-layer');
   var crabs = [];
   var CRAB_COUNT = 4;
-  var CRAB_SIZE = 90; // approx rendered size of 3-line block character sprite
+  var CRAB_SIZE = 58; // approx rendered size at 18px font
 
   function buildCrabHTML(legFrame) {
     var lines = CRAB_BODY.concat([CRAB_LEGS[legFrame]]);

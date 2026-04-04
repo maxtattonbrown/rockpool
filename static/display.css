@@ -212,7 +212,7 @@ html, body {
 .dp-crab {
   position: absolute;
   font-family: 'Menlo', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-  font-size: 28px;
+  font-size: 18px;
   line-height: 1.1;
   color: #ffaf87;
   margin: 0;
