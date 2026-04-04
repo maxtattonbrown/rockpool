@@ -12,10 +12,11 @@
 
   // --- Card floating physics ---
 
-  const CARD_SPEED = 0.3;       // px per frame
-  const CARD_DRIFT = 0.02;      // gentle random drift
+  const CARD_SPEED = 0.12;      // px per frame (slow, gentle drift)
+  const CARD_DRIFT = 0.008;     // very gentle random drift
   const CARD_MARGIN = 20;       // keep cards away from edges
   const CARD_WIDTH = 260;
+  const CARD_PAD = 16;          // minimum gap between cards
 
   // --- Util: all user strings are escaped before DOM insertion ---
 
@@ -68,12 +69,36 @@
     return el;
   }
 
+  function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw + CARD_PAD && ax + aw + CARD_PAD > bx &&
+           ay < by + bh + CARD_PAD && ay + ah + CARD_PAD > by;
+  }
+
   function placeCardRandomly() {
     var vw = window.innerWidth;
     var vh = window.innerHeight;
+    var maxY = vh - 300 - CARD_MARGIN * 2;
+    var estH = 200;
+
+    // Try up to 30 positions to avoid overlapping existing cards
+    for (var attempt = 0; attempt < 30; attempt++) {
+      var x = CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2);
+      var y = CARD_MARGIN + Math.random() * maxY;
+      var overlap = false;
+
+      activeCards.forEach(function (c) {
+        if (rectsOverlap(x, y, CARD_WIDTH, estH, c.x, c.y, c.w, c.h)) {
+          overlap = true;
+        }
+      });
+
+      if (!overlap) return { x: x, y: y };
+    }
+
+    // Fallback: place it anyway
     return {
       x: CARD_MARGIN + Math.random() * (vw - CARD_WIDTH - CARD_MARGIN * 2),
-      y: CARD_MARGIN + Math.random() * (vh - 300 - CARD_MARGIN * 2),
+      y: CARD_MARGIN + Math.random() * maxY,
     };
   }
 
@@ -112,8 +137,12 @@
     var vw = window.innerWidth;
     var vh = window.innerHeight;
     var hudHeight = 100;
+    var cards = [];
+    activeCards.forEach(function (c) { cards.push(c); });
 
-    activeCards.forEach(function (card) {
+    // Move each card
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
       card.vx += (Math.random() - 0.5) * CARD_DRIFT;
       card.vy += (Math.random() - 0.5) * CARD_DRIFT;
 
@@ -126,13 +155,50 @@
       card.x += card.vx;
       card.y += card.vy;
 
+      // Bounce off edges
       if (card.x < CARD_MARGIN) { card.x = CARD_MARGIN; card.vx = Math.abs(card.vx); }
       if (card.x > vw - card.w - CARD_MARGIN) { card.x = vw - card.w - CARD_MARGIN; card.vx = -Math.abs(card.vx); }
       if (card.y < CARD_MARGIN) { card.y = CARD_MARGIN; card.vy = Math.abs(card.vy); }
       if (card.y > vh - card.h - hudHeight - CARD_MARGIN) { card.y = vh - card.h - hudHeight - CARD_MARGIN; card.vy = -Math.abs(card.vy); }
+    }
 
-      card.el.style.transform = 'translate(' + card.x + 'px, ' + card.y + 'px) rotate(' + card.rotation + 'deg)';
-    });
+    // Separate overlapping cards — push apart gently
+    var SEP_FORCE = 0.15;
+    for (var a = 0; a < cards.length; a++) {
+      for (var b = a + 1; b < cards.length; b++) {
+        var ca = cards[a];
+        var cb = cards[b];
+        if (rectsOverlap(ca.x, ca.y, ca.w, ca.h, cb.x, cb.y, cb.w, cb.h)) {
+          // Push apart based on center-to-center direction
+          var acx = ca.x + ca.w / 2;
+          var acy = ca.y + ca.h / 2;
+          var bcx = cb.x + cb.w / 2;
+          var bcy = cb.y + cb.h / 2;
+          var dx = acx - bcx;
+          var dy = acy - bcy;
+          var dist = Math.sqrt(dx * dx + dy * dy) || 1;
+          var nx = dx / dist;
+          var ny = dy / dist;
+
+          ca.vx += nx * SEP_FORCE;
+          ca.vy += ny * SEP_FORCE;
+          cb.vx -= nx * SEP_FORCE;
+          cb.vy -= ny * SEP_FORCE;
+
+          // Also nudge positions directly to resolve overlap faster
+          ca.x += nx * 0.5;
+          ca.y += ny * 0.5;
+          cb.x -= nx * 0.5;
+          cb.y -= ny * 0.5;
+        }
+      }
+    }
+
+    // Apply transforms
+    for (var k = 0; k < cards.length; k++) {
+      var c = cards[k];
+      c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px) rotate(' + c.rotation + 'deg)';
+    }
   }
 
   // --- Polling ---
