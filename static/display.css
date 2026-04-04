@@ -207,14 +207,19 @@ html, body {
   color: var(--dp-accent);
 }
 
-/* Crab sprites */
+/* Crab sprites — Claude Code mascot in block characters */
 
 .dp-crab {
   position: absolute;
-  font-size: 48px;
-  transition: none;
+  font-family: 'Menlo', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  font-size: 28px;
+  line-height: 1.1;
+  color: #ffaf87;
+  margin: 0;
   pointer-events: none;
-  filter: drop-shadow(2px 2px 4px rgba(0,0,0,0.5));
+  filter: drop-shadow(2px 2px 6px rgba(0,0,0,0.6));
+  white-space: pre;
+  letter-spacing: 0;
 }
 
 /* Heart particles */
@@ -222,6 +227,7 @@ html, body {
 .dp-heart {
   position: absolute;
   font-size: 24px;
+  color: #ffaf87;
   pointer-events: none;
   animation: heart-float 2s ease-out forwards;
 }

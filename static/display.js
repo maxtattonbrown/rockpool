@@ -244,19 +244,33 @@
   }
 
   // --- Crab mascots ---
-  // Physics ported from the screensaver squid: horizontal drift, periodic upward zip, gentle sink.
+  // The Claude Code mascot — exact block characters from the real CLI.
+  // Eyes are formed by missing quadrants in ▛ and ▜.
+
+  var CRAB_BODY = [
+    ' \u2590\u259b\u2588\u2588\u2588\u259c\u258c ',  //  ▐▛███▜▌
+    '\u259d\u259c\u2588\u2588\u2588\u2588\u2588\u259b\u2598',  // ▝▜█████▛▘
+  ];
+  var CRAB_LEGS = [
+    '  \u2598\u2598 \u259d\u259d  ',  //   ▘▘ ▝▝
+    '  \u259d\u259d \u2598\u2598  ',  //   ▝▝ ▘▘
+  ];
 
   var crabsLayer = document.getElementById('crabs-layer');
   var particlesLayer = document.getElementById('particles-layer');
   var crabs = [];
   var CRAB_COUNT = 4;
-  var CRAB_SIZE = 48;
-  var CRAB_EMOJIS = ['🦀', '🦞', '🦐', '🦑'];
+  var CRAB_SIZE = 90; // approx rendered size of 3-line block character sprite
+
+  function buildCrabHTML(legFrame) {
+    var lines = CRAB_BODY.concat([CRAB_LEGS[legFrame]]);
+    return lines.join('\n');
+  }
 
   function spawnCrab() {
-    var el = document.createElement('div');
+    var el = document.createElement('pre');
     el.className = 'dp-crab';
-    el.textContent = CRAB_EMOJIS[crabs.length % CRAB_EMOJIS.length];
+    el.textContent = buildCrabHTML(0);
     crabsLayer.appendChild(el);
 
     var vw = window.innerWidth;
@@ -275,6 +289,8 @@
       zipFramesLeft: 0,
       sittingOn: null,    // card id if sitting on a card
       sitTimer: 0,
+      legFrame: 0,
+      legTimer: 0,
     };
     crabs.push(crab);
     return crab;
@@ -297,6 +313,14 @@
         }
         c.el.style.transform = 'translate(' + c.x + 'px, ' + c.y + 'px)' + (c.goingRight ? '' : ' scaleX(-1)');
         continue;
+      }
+
+      // Animate legs — swap frame every 8 ticks while zipping
+      c.legTimer++;
+      if (c.zipping && c.legTimer >= 8) {
+        c.legFrame = 1 - c.legFrame;
+        c.legTimer = 0;
+        c.el.textContent = buildCrabHTML(c.legFrame);
       }
 
       // Propulsion: sink slowly, then zip upward periodically
@@ -370,7 +394,7 @@
   function spawnHeart(x, y) {
     var el = document.createElement('div');
     el.className = 'dp-heart';
-    el.textContent = '❤️';
+    el.textContent = '\u2665';
     el.style.left = x + 'px';
     el.style.top = y + 'px';
     particlesLayer.appendChild(el);
